@@ -14,14 +14,16 @@ try:
     from PIL import Image, ImageTk      # 있으면 로고를 부드럽게 확대/축소(없어도 동작)
 except ImportError:
     Image = ImageTk = None
-from tkinter import ttk, messagebox
+import tkinter.font as tkfont
+from tkinter import ttk, messagebox, filedialog
 
 # ───────── 설정 ─────────
 CLOSE_AFTER_LAUNCH = False   # False: 시작 화면 유지 / True: 실행 후 닫기
-WINDOW_SIZE = (500, 360)
+WINDOW_SIZE = (640, 540)
 MIN_SIZE = (440, 330)
-FONT = ("맑은 고딕", 10)
-TITLE_FONT = ("맑은 고딕", 18, "bold")
+DEFAULT_FONT_FAMILY = "맑은 고딕"
+FONT_SIZE_RANGE = (8, 24)          # 본문 글꼴 크기 범위
+TITLE_SIZE_RANGE = (10, 48)
 TITLE_COLOR = "#1a5fb4"
 FAIL_CHECK_MS = 1500         # 실행 직후 이 시간 안에 비정상 종료하면 오류 안내
 
@@ -46,7 +48,10 @@ LOGO_MIN = 32
 LOGO_MAX = 1000              # 300 초과는 직접 입력 (화면 높이에 따라 더 제한됨)
 WIN_W_RANGE = (MIN_SIZE[0], 1400)
 WIN_H_RANGE = (MIN_SIZE[1], 1000)
-DEFAULT_SETTINGS = {"win_w": WINDOW_SIZE[0], "win_h": WINDOW_SIZE[1], "logo": 96}
+DEFAULT_SETTINGS = {"win_w": WINDOW_SIZE[0], "win_h": WINDOW_SIZE[1], "logo": 300,
+                    "font": DEFAULT_FONT_FAMILY, "font_size": 10,
+                    "title_font": DEFAULT_FONT_FAMILY, "title_size": 18, "title_bold": True,
+                    "font_files": []}
 IS_WIN = os.name == "nt"
 
 
@@ -84,10 +89,14 @@ def gui_python():
 
 def load_settings():
     s = dict(DEFAULT_SETTINGS)
+    s["font_files"] = []
+    raw = {}
     try:
         with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
             raw = json.load(f)
-        for k in ("win_w", "win_h", "logo"):
+        if not isinstance(raw, dict):
+            raw = {}
+        for k in ("win_w", "win_h", "logo", "font_size", "title_size"):
             if isinstance(raw.get(k), int):
                 s[k] = raw[k]
     except (OSError, ValueError):
@@ -95,6 +104,19 @@ def load_settings():
     s["win_w"] = max(WIN_W_RANGE[0], min(WIN_W_RANGE[1], s["win_w"]))
     s["win_h"] = max(WIN_H_RANGE[0], min(WIN_H_RANGE[1], s["win_h"]))
     s["logo"] = max(LOGO_MIN, min(LOGO_MAX, s["logo"]))
+    try:
+        if isinstance(raw.get("font"), str) and raw["font"].strip():
+            s["font"] = raw["font"].strip()
+        if isinstance(raw.get("title_font"), str) and raw["title_font"].strip():
+            s["title_font"] = raw["title_font"].strip()
+        if isinstance(raw.get("title_bold"), bool):
+            s["title_bold"] = raw["title_bold"]
+        if isinstance(raw.get("font_files"), list):
+            s["font_files"] = [p for p in raw["font_files"] if isinstance(p, str)]
+    except NameError:                       # 설정 파일이 없을 때
+        pass
+    s["font_size"] = max(FONT_SIZE_RANGE[0], min(FONT_SIZE_RANGE[1], s["font_size"]))
+    s["title_size"] = max(TITLE_SIZE_RANGE[0], min(TITLE_SIZE_RANGE[1], s["title_size"]))
     return s
 
 
@@ -105,6 +127,17 @@ def save_settings(s):
         return None
     except OSError as e:
         return str(e)
+
+
+def register_font_file(path):
+    """설치하지 않은 글꼴 파일(.ttf/.otf)을 이 프로그램에서만 쓰도록 등록한다. (Windows)"""
+    if not IS_WIN or not os.path.isfile(path):
+        return False
+    try:
+        import ctypes
+        return ctypes.windll.gdi32.AddFontResourceExW(path, 0x10, 0) > 0   # FR_PRIVATE
+    except Exception:
+        return False
 
 
 def min_width_for_logo(logo):
@@ -128,6 +161,8 @@ class SettingsDialog(tk.Toplevel):
         nb.pack(fill="both", expand=True, padx=12, pady=(12, 6))
         tab = ttk.Frame(nb, padding=16)
         nb.add(tab, text="크기")
+        ftab = ttk.Frame(nb, padding=16)
+        nb.add(ftab, text="글꼴")
 
         s = app.settings
         self.v_w = tk.StringVar(value=str(s["win_w"]))
@@ -151,6 +186,58 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(tab, text="로고를 크게 하면 창 높이가 자동으로 늘어납니다.",
                   foreground="#666666").grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
+        self.new_font_files = []
+        self.families = self.list_families()
+        self.v_font = tk.StringVar(value=s["font"])
+        self.v_fsize = tk.StringVar(value=str(s["font_size"]))
+        self.v_tfont = tk.StringVar(value=s["title_font"])
+        self.v_tsize = tk.StringVar(value=str(s["title_size"]))
+        self.v_tbold = tk.BooleanVar(value=s["title_bold"])
+
+        ttk.Label(ftab, text="[제목] 출장소 업무 프로그램").grid(row=0, column=0, columnspan=4, sticky="w")
+        ttk.Label(ftab, text="글꼴").grid(row=1, column=0, sticky="w", pady=4)
+        self.cb_tfont = ttk.Combobox(ftab, values=self.families, width=28, textvariable=self.v_tfont)
+        self.cb_tfont.grid(row=1, column=1, columnspan=3, padx=10, pady=4, sticky="w")
+        ttk.Label(ftab, text="크기 (pt)").grid(row=2, column=0, sticky="w", pady=4)
+        ttk.Spinbox(ftab, from_=TITLE_SIZE_RANGE[0], to=TITLE_SIZE_RANGE[1], width=6,
+                    textvariable=self.v_tsize).grid(row=2, column=1, padx=10, pady=4, sticky="w")
+        ttk.Checkbutton(ftab, text="굵게", variable=self.v_tbold, command=self.update_preview
+                        ).grid(row=2, column=2, sticky="w")
+        ttk.Label(ftab, text=f"{TITLE_SIZE_RANGE[0]}~{TITLE_SIZE_RANGE[1]}", foreground="#666666"
+                  ).grid(row=2, column=3, sticky="w")
+
+        ttk.Separator(ftab, orient="horizontal").grid(row=3, column=0, columnspan=4, sticky="ew", pady=8)
+        ttk.Label(ftab, text="[본문] 버튼 · 상태 · 설정 창").grid(row=4, column=0, columnspan=4, sticky="w")
+        ttk.Label(ftab, text="글꼴").grid(row=5, column=0, sticky="w", pady=4)
+        self.cb_font = ttk.Combobox(ftab, values=self.families, width=28, textvariable=self.v_font)
+        self.cb_font.grid(row=5, column=1, columnspan=3, padx=10, pady=4, sticky="w")
+        ttk.Label(ftab, text="크기 (pt)").grid(row=6, column=0, sticky="w", pady=4)
+        ttk.Spinbox(ftab, from_=FONT_SIZE_RANGE[0], to=FONT_SIZE_RANGE[1], width=6,
+                    textvariable=self.v_fsize).grid(row=6, column=1, padx=10, pady=4, sticky="w")
+        ttk.Label(ftab, text=f"{FONT_SIZE_RANGE[0]}~{FONT_SIZE_RANGE[1]}", foreground="#666666"
+                  ).grid(row=6, column=3, sticky="w")
+
+        ttk.Button(ftab, text="글꼴 파일 불러오기...", command=self.load_font_file
+                   ).grid(row=7, column=1, columnspan=3, padx=10, pady=(10, 2), sticky="w")
+        ttk.Label(ftab, text="설치하지 않은 .ttf/.otf 파일도 불러올 수 있습니다. (Windows, 이 프로그램에서만 적용)",
+                  foreground="#666666").grid(row=8, column=0, columnspan=4, sticky="w")
+
+        self.pv_title_font = tkfont.Font(family=app.resolve_family(s["title_font"]), size=s["title_size"],
+                                         weight="bold" if s["title_bold"] else "normal")
+        self.pv_body_font = tkfont.Font(family=app.resolve_family(s["font"]), size=s["font_size"])
+        self.pv_title = tk.Label(ftab, text="출장소 업무 프로그램", font=self.pv_title_font,
+                                 fg=TITLE_COLOR, bg="white", relief="solid", bd=1, pady=6)
+        self.pv_title.grid(row=9, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        self.pv_body = tk.Label(ftab, text="차량운행일지 작성 / CCTV촬영 일괄처리  가나다 ABC 123",
+                                font=self.pv_body_font, bg="white", relief="solid", bd=1, pady=6)
+        self.pv_body.grid(row=10, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+        for cb in (self.cb_tfont, self.cb_font):
+            cb.bind("<<ComboboxSelected>>", self.update_preview)
+            cb.bind("<KeyRelease>", self.update_preview)
+        self.v_fsize.trace_add("write", self.update_preview)
+        self.v_tsize.trace_add("write", self.update_preview)
+        self.update_preview()
+
         btns = ttk.Frame(self, padding=(12, 0, 12, 12))
         btns.pack(fill="x")
         ttk.Button(btns, text="기본값", command=self.reset).pack(side="left")
@@ -164,7 +251,57 @@ class SettingsDialog(tk.Toplevel):
         self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         self.grab_set()
 
+    def list_families(self):
+        return sorted({f for f in tkfont.families(self.app) if not f.startswith("@")}, key=str.lower)
+
+    def update_preview(self, *_):
+        tf, bf = self.match_family(self.v_tfont.get()), self.match_family(self.v_font.get())
+        try:
+            ts, bs = int(self.v_tsize.get()), int(self.v_fsize.get())
+        except ValueError:
+            return
+        if tf and TITLE_SIZE_RANGE[0] <= ts <= TITLE_SIZE_RANGE[1]:
+            self.pv_title_font.configure(family=tf, size=ts,
+                                         weight="bold" if self.v_tbold.get() else "normal")
+        if bf and FONT_SIZE_RANGE[0] <= bs <= FONT_SIZE_RANGE[1]:
+            self.pv_body_font.configure(family=bf, size=bs)
+
+    def match_family(self, name):
+        name = name.strip().lower()
+        for f in self.families:
+            if f.lower() == name:
+                return f
+        return None
+
+    def load_font_file(self):
+        path = filedialog.askopenfilename(
+            parent=self, title="글꼴 파일 선택",
+            filetypes=[("글꼴 파일", "*.ttf *.otf *.ttc"), ("모든 파일", "*.*")])
+        if not path:
+            return
+        before = set(self.families)
+        if not register_font_file(path):
+            messagebox.showerror("글꼴 불러오기 실패",
+                                 f"글꼴 파일을 등록하지 못했습니다.\n(Windows에서만 지원)\n\n{path}", parent=self)
+            return
+        self.new_font_files.append(path)
+        self.families = self.list_families()
+        self.cb_font.config(values=self.families)
+        added = sorted(set(self.families) - before, key=str.lower)
+        if added:
+            self.v_font.set(added[0])          # 본문 글꼴 칸에 넣는다 (제목은 직접 선택)
+            self.v_tfont.set(added[0])
+            self.update_preview()
+        else:
+            messagebox.showinfo("안내", "글꼴을 등록했습니다. 목록에서 글꼴 이름을 직접 선택하세요.\n"
+                                        "(이미 설치된 글꼴이면 목록에 이미 있습니다.)", parent=self)
+
     def reset(self):
+        self.v_font.set(DEFAULT_SETTINGS["font"])
+        self.v_fsize.set(str(DEFAULT_SETTINGS["font_size"]))
+        self.v_tfont.set(DEFAULT_SETTINGS["title_font"])
+        self.v_tsize.set(str(DEFAULT_SETTINGS["title_size"]))
+        self.v_tbold.set(DEFAULT_SETTINGS["title_bold"])
         self.v_w.set(str(DEFAULT_SETTINGS["win_w"]))
         self.v_h.set(str(DEFAULT_SETTINGS["win_h"]))
         self.v_logo.set(str(DEFAULT_SETTINGS["logo"]))
@@ -187,8 +324,26 @@ class SettingsDialog(tk.Toplevel):
                                  f"로고 크기는 {LOGO_MIN}~{max_logo} 범위로 입력하세요.\n"
                                  f"(이 화면 높이 기준 최대 {max_logo}px)", parent=self)
             return
-        self.app.settings.update({"win_w": w, "win_h": h, "logo": logo})
+        fam, tfam = self.match_family(self.v_font.get()), self.match_family(self.v_tfont.get())
+        try:
+            fsize, tsize = int(self.v_fsize.get()), int(self.v_tsize.get())
+        except ValueError:
+            fsize = tsize = -1
+        if (fam is None or tfam is None or not (FONT_SIZE_RANGE[0] <= fsize <= FONT_SIZE_RANGE[1])
+                or not (TITLE_SIZE_RANGE[0] <= tsize <= TITLE_SIZE_RANGE[1])):
+            messagebox.showerror("입력 오류",
+                                 f"글꼴은 목록에 있는 이름으로, 크기는 본문 {FONT_SIZE_RANGE[0]}~{FONT_SIZE_RANGE[1]}, "
+                                 f"제목 {TITLE_SIZE_RANGE[0]}~{TITLE_SIZE_RANGE[1]}로 입력하세요.\n"
+                                 "(설치하지 않은 글꼴은 '글꼴 파일 불러오기'를 사용하세요.)", parent=self)
+            return
+        files = list(self.app.settings.get("font_files", []))
+        files += [p for p in self.new_font_files if p not in files]
+        self.app.settings.update({"win_w": w, "win_h": h, "logo": logo,
+                                  "font": fam, "font_size": fsize,
+                                  "title_font": tfam, "title_size": tsize,
+                                  "title_bold": bool(self.v_tbold.get()), "font_files": files})
         err = save_settings(self.app.settings)
+        self.app.apply_fonts()
         self.app.set_logo_size(logo)
         self.app.apply_window_size(w, h)
         if err:
@@ -202,12 +357,19 @@ class Launcher(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("출장소 업무 프로그램")
-        self.option_add("*Font", FONT)
-        style = ttk.Style(self)
-        style.configure(".", font=FONT)          # 테마는 바꾸지 않음(기본 Windows)
-        style.configure("Run.TButton", font=FONT, padding=(10, 8))
-
         self.settings = load_settings()
+        for p in self.settings["font_files"]:        # 저장된 글꼴 파일 등록
+            register_font_file(p)
+        self.f_base = tkfont.Font(name="LauncherBase", family=self.resolve_family(self.settings["font"]),
+                                  size=self.settings["font_size"])
+        self.f_title = tkfont.Font(name="LauncherTitle", family=self.resolve_family(self.settings["title_font"]),
+                                   size=self.settings["title_size"],
+                                   weight="bold" if self.settings["title_bold"] else "normal")
+        self.option_add("*Font", "LauncherBase")
+        style = ttk.Style(self)
+        style.configure(".", font="LauncherBase")    # 테마는 바꾸지 않음(기본 Windows)
+        style.configure("Run.TButton", font="LauncherBase", padding=(10, 8))
+        self.apply_fonts()
         self.minsize(*MIN_SIZE)
         self.apply_window_size(self.settings["win_w"], self.settings["win_h"])
 
@@ -218,7 +380,7 @@ class Launcher(tk.Tk):
             self.iconphoto(True, self.icon_img)
         except tk.TclError:
             pass
-        self.title_lbl = tk.Label(self, text=" 출장소 업무 프로그램", font=TITLE_FONT,
+        self.title_lbl = tk.Label(self, text=" 출장소 업무 프로그램", font="LauncherTitle",
                                   fg=TITLE_COLOR, compound="left")
         self.title_lbl.pack(pady=(20, 12))
         self.set_logo_size(self.settings["logo"])
@@ -245,6 +407,24 @@ class Launcher(tk.Tk):
         self.after(1000, self.poll)
 
     # ── 화면 설정 ──
+    def resolve_family(self, want):
+        """저장된 글꼴이 이 PC에 있으면 그것을, 없으면 기본 글꼴을 쓴다."""
+        names = {f.lower(): f for f in tkfont.families(self)}
+        return names.get(want.lower()) or names.get(DEFAULT_FONT_FAMILY.lower()) \
+            or tkfont.nametofont("TkDefaultFont").actual("family")
+
+    def apply_fonts(self):
+        s = self.settings
+        fam = self.resolve_family(s["font"])
+        self.f_base.configure(family=fam, size=s["font_size"])
+        self.f_title.configure(family=self.resolve_family(s["title_font"]), size=s["title_size"],
+                               weight="bold" if s["title_bold"] else "normal")
+        for nm in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "TkCaptionFont"):
+            try:
+                tkfont.nametofont(nm).configure(family=fam, size=s["font_size"])
+            except tk.TclError:
+                pass
+
     def set_logo_size(self, size):
         if Image is not None:                    # Pillow가 있으면 정확한 크기로 부드럽게
             if self.logo_pil is None:
@@ -262,7 +442,9 @@ class Launcher(tk.Tk):
 
     def apply_window_size(self, w, h):
         logo = getattr(self, "_logo_size", self.settings["logo"])
-        h = max(h, min_height_for_logo(logo))
+        extra = (max(self.settings["font_size"] - 10, 0) * (8 + 6 * len(PROGRAMS))
+                 + max(self.settings["title_size"] - 18, 0) * 2)
+        h = max(h, min_height_for_logo(logo) + extra)
         w = max(w, min_width_for_logo(logo))
         w = min(w, self.winfo_screenwidth())
         h = min(h, self.winfo_screenheight())
