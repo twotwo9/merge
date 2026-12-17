@@ -51,12 +51,14 @@ LOGO_MIN = 32
 LOGO_MAX = 1000              # 300 초과는 직접 입력 (화면 높이에 따라 더 제한됨)
 WIN_W_RANGE = (MIN_SIZE[0], 1400)
 WIN_H_RANGE = (MIN_SIZE[1], 1000)
-DEFAULT_SETTINGS = {"win_w": WINDOW_SIZE[0], "win_h": WINDOW_SIZE[1], "logo": 300,
+DEFAULT_SETTINGS = {"win_w": 500, "win_h": 360, "logo": 300,
                     "font": "08서울남산체 M", "font_size": 11,
                     "title_font": "08서울남산체 B", "title_size": 25, "title_bold": False,
-                    "title_color": "#ff8000", "title_color2": "#1a5fb4", "body_color": "#000000", "caption_color": "#1f3a5f",   # 제목 표시줄 색
-                      # 글자 색 (#RRGGBB)
-                    "font_folder": ""}          # 사용자가 지정한 글꼴 폴더 (비우면 FONT_FOLDERS만 사용)
+                    "title_color": "#ff8000", "title_color2": "#1a5fb4",   # 제목 1줄 / 2줄 글자 색
+                    "body_color": "#000000",                               # 본문 글자 색
+                    "caption_color": "#1f3a5f",                            # 창 제목 표시줄 색
+                    "topmost": False,                                      # 모든 창 맨 위에 표시
+                    "font_folder": ""}                                     # 지정 글꼴 폴더 (비우면 FONT_FOLDERS만 사용)
 
 # 프로그램 추가 시 이 목록에만 한 줄 추가하면 버튼이 생긴다.
 #  folder : 폴더 경로. 드라이브 글자 없이 \git_data\xxx 로 쓰면 모든 드라이브에서 찾는다.
@@ -160,6 +162,8 @@ def load_settings():
     for k in ("title_color", "title_color2", "body_color", "caption_color"):
         if isinstance(raw.get(k), str) and re.fullmatch(r"#[0-9a-fA-F]{6}", raw[k].strip()):
             s[k] = raw[k].strip().lower()
+    if isinstance(raw.get("topmost"), bool):
+        s["topmost"] = raw["topmost"]
     if isinstance(raw.get("title_bold"), bool):
         s["title_bold"] = raw["title_bold"]
     s["win_w"] = max(WIN_W_RANGE[0], min(WIN_W_RANGE[1], s["win_w"]))
@@ -673,6 +677,10 @@ class Launcher(tk.Tk):
         footer = ttk.Frame(self, padding=(24, 0, 24, 12))
         footer.pack(side="bottom", fill="x")
         ttk.Button(footer, text="설정", command=self.open_settings).pack(side="left")
+        self.v_top = tk.BooleanVar(value=self.settings["topmost"])
+        ttk.Checkbutton(footer, text="모든 창 맨 위에 표시", variable=self.v_top,
+                        command=self.toggle_topmost).pack(side="left", padx=(12, 0))
+        self.attributes("-topmost", self.v_top.get())
         ttk.Button(footer, text="프로그램 종료", command=self.destroy).pack(side="right")
 
         frame = ttk.Frame(self, padding=(24, 0))
@@ -778,6 +786,12 @@ class Launcher(tk.Tk):
             return dest
         except Exception as e:
             return e
+
+    def toggle_topmost(self):
+        on = bool(self.v_top.get())
+        self.attributes("-topmost", on)
+        self.settings["topmost"] = on
+        save_settings(self.settings)
 
     def apply_titlebar(self):
         set_titlebar_color(self, self.settings["caption_color"])
