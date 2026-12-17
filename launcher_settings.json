@@ -6,9 +6,5 @@
  "font_size": 11,
  "title_font": "08서울남산체 B",
  "title_size": 22,
- "title_bold": true,
- "font_files": [
-  "D:/TNT#2/GIS폰트 모음/08서울 한강체/08SeoulHangangL.ttf",
-  "D:/TNT#2/GIS폰트 모음/08서울 한강체/08SeoulHangangM.ttf"
- ]
+ "title_bold": true
 }
