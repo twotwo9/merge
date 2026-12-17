@@ -58,6 +58,7 @@ DEFAULT_SETTINGS = {"win_w": 500, "win_h": 360, "logo": 300,
                     "body_color": "#000000",                               # 본문 글자 색
                     "caption_color": "#1f3a5f",                            # 창 제목 표시줄 색
                     "topmost": False,                                      # 모든 창 맨 위에 표시
+                    "logo_data": "",                                       # 사용자 로고(PNG base64). 비우면 내장 로고
                     "font_folder": ""}                                     # 지정 글꼴 폴더 (비우면 FONT_FOLDERS만 사용)
 
 # 프로그램 추가 시 이 목록에만 한 줄 추가하면 버튼이 생긴다.
@@ -162,6 +163,8 @@ def load_settings():
     for k in ("title_color", "title_color2", "body_color", "caption_color"):
         if isinstance(raw.get(k), str) and re.fullmatch(r"#[0-9a-fA-F]{6}", raw[k].strip()):
             s[k] = raw[k].strip().lower()
+    if isinstance(raw.get("logo_data"), str):
+        s["logo_data"] = "".join(raw["logo_data"].split())
     if isinstance(raw.get("topmost"), bool):
         s["topmost"] = raw["topmost"]
     if isinstance(raw.get("title_bold"), bool):
@@ -275,6 +278,29 @@ def set_titlebar_color(win, color):
         return False
 
 
+def make_logo_data(path):
+    """그림 파일 → 설정 파일에 넣을 PNG(base64) 문자열. 실패하면 예외를 낸다.
+    Pillow 가 있으면 jpg/bmp/webp 등도 받아 정사각형(투명 여백)·최대 LOGO_MASTER_PX 로 줄이고,
+    없으면 PNG/GIF 만 받는다."""
+    if Image is not None:
+        im = Image.open(path).convert("RGBA")
+        im.thumbnail((LOGO_MASTER_PX, LOGO_MASTER_PX), Image.LANCZOS)
+        side = max(im.size)
+        canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+        canvas.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
+        buf = io.BytesIO()
+        canvas.save(buf, "PNG", optimize=True)
+        raw = buf.getvalue()
+    else:
+        with open(path, "rb") as f:
+            raw = f.read()
+        if not (raw[:8] == b"\x89PNG\r\n\x1a\n" or raw[:4] == b"GIF8"):
+            raise ValueError("Pillow 가 없어 PNG 또는 GIF 파일만 쓸 수 있습니다. (pip install pillow 하면 jpg 등도 가능)")
+        if len(raw) > 700 * 1024:
+            raise ValueError("파일이 너무 큽니다. (700KB 이하 PNG/GIF 를 쓰거나 Pillow 를 설치하세요)")
+    return base64.b64encode(raw).decode("ascii")
+
+
 def has_hangul(text):
     return any("\uac00" <= ch <= "\ud7a3" for ch in text)
 
@@ -318,6 +344,8 @@ class SettingsDialog(tk.Toplevel):
         nb.add(tab, text="크기")
         ftab = ttk.Frame(nb, padding=16)
         nb.add(ftab, text="글꼴")
+        ltab = ttk.Frame(nb, padding=16)
+        nb.add(ltab, text="로고")
 
         s = app.settings
         self.v_w = tk.StringVar(value=str(s["win_w"]))
@@ -340,6 +368,26 @@ class SettingsDialog(tk.Toplevel):
             ttk.Label(tab, text=hint, foreground="#666666").grid(row=i, column=2, sticky="w")
         ttk.Label(tab, text="로고를 크게 하면 창 높이가 자동으로 늘어납니다.",
                   foreground="#666666").grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+        # ── 로고 탭 ──
+        self.pending_logo = s.get("logo_data", "")
+        self.v_logo_stat = tk.StringVar()
+        ttk.Label(ltab, textvariable=self.v_logo_stat).grid(row=0, column=0, columnspan=2, sticky="w")
+        pvf = tk.Frame(ltab, bg="white", relief="solid", bd=1, width=190, height=190)
+        pvf.grid(row=1, column=0, columnspan=2, pady=10)
+        pvf.grid_propagate(False)
+        pvf.columnconfigure(0, weight=1)
+        pvf.rowconfigure(0, weight=1)
+        self.pv_logo = tk.Label(pvf, bg="white")
+        self.pv_logo.grid(row=0, column=0)
+        lb = ttk.Frame(ltab)
+        lb.grid(row=2, column=0, columnspan=2)
+        ttk.Button(lb, text="로고 이미지 선택...", command=self.choose_logo).pack(side="left")
+        ttk.Button(lb, text="기본 로고로", command=self.clear_logo).pack(side="left", padx=6)
+        ttk.Label(ltab, text="선택한 그림은 설정 파일(launcher_settings.json)에 내장되므로\n원본 그림 파일을 지워도 됩니다. 저장을 눌러야 적용됩니다.\n"
+                             "정사각형이 아니면 투명 여백을 넣어 가운데 맞춥니다.",
+                  foreground="#666666", justify="left").grid(row=3, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.refresh_logo_tab()
 
         # ── 글꼴 탭 ──
         self.v_font = tk.StringVar(value=s["font"])
@@ -503,6 +551,48 @@ class SettingsDialog(tk.Toplevel):
         self.app.reindex_fonts()                    # 저장 안 한 폴더 지정은 되돌린다
         self.destroy()
 
+    def refresh_logo_tab(self):
+        data = self.pending_logo
+        try:
+            if data:
+                raw = base64.b64decode(data)
+                if Image is not None:
+                    im = Image.open(io.BytesIO(raw)).convert("RGBA")
+                    im.thumbnail((180, 180), Image.LANCZOS)
+                    self.pv_logo_img = ImageTk.PhotoImage(im)
+                else:
+                    img = tk.PhotoImage(data=data)
+                    k = max(1, -(-max(img.width(), img.height()) // 180))
+                    self.pv_logo_img = img.subsample(k)
+            else:
+                img = tk.PhotoImage(data=LOGO_MASTER_B64)
+                k = max(1, -(-img.width() // 180))
+                self.pv_logo_img = img.subsample(k)
+            self.pv_logo.config(image=self.pv_logo_img)
+            self.v_logo_stat.set("현재 로고: 사용자 지정 그림 (설정 파일에 내장)" if data else "현재 로고: 기본 로고 (프로그램에 내장)")
+        except Exception:
+            self.pending_logo = ""
+            self.pv_logo.config(image="")
+            self.v_logo_stat.set("저장된 로고를 읽지 못해 기본 로고를 사용합니다.")
+
+    def choose_logo(self):
+        types = ([("그림 파일", "*.png *.jpg *.jpeg *.gif *.bmp *.webp *.ico"), ("모든 파일", "*.*")]
+                 if Image is not None else [("PNG/GIF 그림", "*.png *.gif"), ("모든 파일", "*.*")])
+        path = filedialog.askopenfilename(parent=self, title="로고 그림 선택", filetypes=types)
+        if not path:
+            return
+        try:
+            data = make_logo_data(path)
+        except Exception as e:
+            messagebox.showerror("로고 변경", f"그림을 불러오지 못했습니다.\n\n{e}", parent=self)
+            return
+        self.pending_logo = data
+        self.refresh_logo_tab()
+
+    def clear_logo(self):
+        self.pending_logo = ""
+        self.refresh_logo_tab()
+
     def pick_color(self, kind):
         var, name = {"title": (self.v_tcolor, "제목 1줄"), "title2": (self.v_tcolor2, "제목 2줄"),
                      "body": (self.v_bcolor, "본문"), "caption": (self.v_ccolor, "창 제목 표시줄")}[kind]
@@ -572,6 +662,7 @@ class SettingsDialog(tk.Toplevel):
         self.v_tcolor2.set(DEFAULT_SETTINGS["title_color2"])
         self.v_bcolor.set(DEFAULT_SETTINGS["body_color"])
         self.v_ccolor.set(DEFAULT_SETTINGS["caption_color"])
+        self.clear_logo()
         self.update_preview()
 
     def save(self):
@@ -609,12 +700,14 @@ class SettingsDialog(tk.Toplevel):
                                   "title_bold": bool(self.v_tbold.get()),
                                   "title_color": self.v_tcolor.get(), "title_color2": self.v_tcolor2.get(),
                                   "body_color": self.v_bcolor.get(), "caption_color": self.v_ccolor.get(),
+                                  "logo_data": self.pending_logo,
                                   "font_folder": self.pending_folder})
         err = save_settings(self.app.settings)
         self.app.reindex_fonts()
         self.app.apply_fonts()
         self.app.apply_colors()
         self.app.apply_titlebar()
+        self.app.apply_logo_source(self.pending_logo)
         self.app.set_logo_size(logo)
         self.app.apply_window_size(w, h)
         if err:
@@ -653,13 +746,8 @@ class Launcher(tk.Tk):
         self._logo_size = self.settings["logo"]
         self.apply_window_size(self.settings["win_w"], self.settings["win_h"])
 
-        self.logo_master = tk.PhotoImage(data=LOGO_MASTER_B64)
-        self.logo_pil = None
-        try:
-            self.icon_img = tk.PhotoImage(data=LOGO_ICON_B64)
-            self.iconphoto(True, self.icon_img)
-        except tk.TclError:
-            pass
+        self.load_logo_source(self.settings.get("logo_data", ""))
+        self.apply_icon()
         self.title_box = tk.Frame(self)
         self.title_box.pack(pady=(20, 12))
         self.title_lbl = tk.Label(self.title_box)          # 로고 이미지
@@ -820,14 +908,39 @@ class Launcher(tk.Tk):
                 pass
 
     # ── 로고 / 화면 ──
+    def load_logo_source(self, b64):
+        """로고 원본을 읽는다. 사용자 로고(설정 파일에 내장)가 없거나 깨졌으면 내장 로고를 쓴다."""
+        for cand in ([b64] if b64 else []) + [LOGO_MASTER_B64]:
+            try:
+                master = tk.PhotoImage(data=cand)
+                pil = (Image.open(io.BytesIO(base64.b64decode(cand))).convert("RGBA")
+                       if Image is not None else None)
+            except Exception:
+                continue
+            self.logo_master, self.logo_pil = master, pil
+            self.logo_custom = bool(b64) and cand == b64
+            return
+
+    def apply_icon(self):
+        try:
+            if self.logo_custom and self.logo_pil is not None:
+                self.icon_img = ImageTk.PhotoImage(self.logo_pil.resize((64, 64), Image.LANCZOS))
+            else:
+                self.icon_img = tk.PhotoImage(data=LOGO_ICON_B64)
+            self.iconphoto(True, self.icon_img)
+        except Exception:
+            pass
+
+    def apply_logo_source(self, b64):
+        self.load_logo_source(b64)
+        self.apply_icon()
+        self.set_logo_size(self._logo_size)
+
     def set_logo_size(self, size):
-        if Image is not None:                    # Pillow가 있으면 정확한 크기로 부드럽게
-            if self.logo_pil is None:
-                raw = base64.b64decode(LOGO_MASTER_B64)
-                self.logo_pil = Image.open(io.BytesIO(raw)).convert("RGBA")
+        if Image is not None and self.logo_pil is not None:   # Pillow가 있으면 정확한 크기로 부드럽게
             img = ImageTk.PhotoImage(self.logo_pil.resize((size, size), Image.LANCZOS))
         else:                                    # 없으면 정수 비율 근사(크기가 약간 다를 수 있음)
-            r = Fraction(size, LOGO_MASTER_PX).limit_denominator(12)
+            r = Fraction(size, self.logo_master.width()).limit_denominator(12)
             img = self.logo_master
             if r != 1:
                 img = img.zoom(r.numerator).subsample(r.denominator)
