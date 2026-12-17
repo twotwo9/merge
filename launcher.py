@@ -2,6 +2,7 @@
 """dept_tools 시작 화면: 각 프로그램을 별도 프로세스로 실행한다."""
 import os
 import io
+import struct
 import base64
 import sys
 import json
@@ -24,6 +25,9 @@ MIN_SIZE = (440, 330)
 DEFAULT_FONT_FAMILY = "맑은 고딕"
 FONT_SIZE_RANGE = (8, 24)          # 본문 글꼴 크기 범위
 TITLE_SIZE_RANGE = (10, 48)
+TITLE_LINES = ("치수과 출장소", "통합 업무 프로그램")
+TITLE_GAP_X = 24                   # 로고와 제목 글자 사이 간격(px)
+TITLE_GAP_Y = 12                   # 제목 윗줄과 아랫줄 사이 간격(px)
 TITLE_COLOR = "#1a5fb4"
 FAIL_CHECK_MS = 1500         # 실행 직후 이 시간 안에 비정상 종료하면 오류 안내
 
@@ -51,7 +55,7 @@ WIN_H_RANGE = (MIN_SIZE[1], 1000)
 DEFAULT_SETTINGS = {"win_w": WINDOW_SIZE[0], "win_h": WINDOW_SIZE[1], "logo": 300,
                     "font": DEFAULT_FONT_FAMILY, "font_size": 10,
                     "title_font": DEFAULT_FONT_FAMILY, "title_size": 18, "title_bold": True,
-                    "font_files": []}
+                    "prefer_bundled": True, "font_files": []}
 IS_WIN = os.name == "nt"
 
 
@@ -111,6 +115,8 @@ def load_settings():
             s["title_font"] = raw["title_font"].strip()
         if isinstance(raw.get("title_bold"), bool):
             s["title_bold"] = raw["title_bold"]
+        if isinstance(raw.get("prefer_bundled"), bool):
+            s["prefer_bundled"] = raw["prefer_bundled"]
         if isinstance(raw.get("font_files"), list):
             s["font_files"] = [p for p in raw["font_files"] if isinstance(p, str)]
     except NameError:                       # 설정 파일이 없을 때
@@ -127,6 +133,81 @@ def save_settings(s):
         return None
     except OSError as e:
         return str(e)
+
+
+FONT_EXTS = (".ttf", ".otf", ".ttc")
+FONT_DIR = os.path.join(BASE_DIR, "fonts")
+
+
+def scan_font_files():
+    """실행 폴더의 fonts 폴더, 그다음 실행 폴더 바로 아래에서 글꼴 파일을 찾는다."""
+    found = []
+    for d in (FONT_DIR, BASE_DIR):
+        try:
+            names = sorted(os.listdir(d), key=str.lower)
+        except OSError:
+            continue
+        for n in names:
+            p = os.path.join(d, n)
+            if n.lower().endswith(FONT_EXTS) and os.path.isfile(p) and p not in found:
+                found.append(p)
+    return found
+
+
+def read_font_names(path):
+    """글꼴 파일(ttf/otf/ttc)에서 패밀리 이름 후보를 읽는다. 영어 이름을 먼저."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        off = struct.unpack(">I", data[12:16])[0] if data[:4] == b"ttcf" else 0
+        num = struct.unpack(">H", data[off + 4:off + 6])[0]
+        table = None
+        for i in range(num):
+            e = off + 12 + 16 * i
+            if data[e:e + 4] == b"name":
+                table = struct.unpack(">II", data[e + 8:e + 16])
+        if not table:
+            return []
+        o = table[0]
+        count, strofs = struct.unpack(">HH", data[o + 2:o + 6])
+        cands = []
+        for i in range(count):
+            r = o + 6 + 12 * i
+            pid, eid, lid, nid, ln, so = struct.unpack(">6H", data[r:r + 12])
+            if nid not in (1, 16):
+                continue
+            raw = data[o + strofs + so:o + strofs + so + ln]
+            if pid in (0, 3):
+                name = raw.decode("utf-16-be", "ignore")
+            elif pid == 1:
+                name = raw.decode("mac-roman", "ignore")
+            else:
+                continue
+            rank = (0 if (pid == 3 and lid == 0x409) else 1 if pid == 3 else 2, 0 if nid == 1 else 1)
+            if name.strip():
+                cands.append((rank, name.strip()))
+        out = []
+        for _, n in sorted(cands):
+            if n not in out:
+                out.append(n)
+        return out
+    except Exception:
+        return []
+
+
+def to_saved_path(path):
+    """실행 폴더 안의 파일은 상대 경로로 저장해 다른 PC로 옮겨도 찾게 한다."""
+    try:
+        rel = os.path.relpath(path, BASE_DIR)
+        if not rel.startswith(".."):
+            return rel
+    except ValueError:
+        pass
+    return path
+
+
+def from_saved_path(path):
+    return path if os.path.isabs(path) else os.path.join(BASE_DIR, path)
 
 
 def register_font_file(path):
@@ -193,49 +274,62 @@ class SettingsDialog(tk.Toplevel):
         self.v_tfont = tk.StringVar(value=s["title_font"])
         self.v_tsize = tk.StringVar(value=str(s["title_size"]))
         self.v_tbold = tk.BooleanVar(value=s["title_bold"])
+        self.v_prefer = tk.BooleanVar(value=s["prefer_bundled"])
+        ttk.Checkbutton(ftab, text="실행 폴더의 글꼴을 우선 사용 (fonts 폴더 또는 실행 폴더)",
+                        variable=self.v_prefer, command=self.on_prefer).grid(row=0, column=0, columnspan=4, sticky="w")
+        if app.bundled:
+            names = ", ".join(f"{os.path.basename(p)} → {fam}" for p, fam in app.bundled[:3])
+            msg = f"발견: {names}" + (" ..." if len(app.bundled) > 3 else "")
+        else:
+            msg = "실행 폴더에 글꼴 파일이 없습니다. 아래에서 직접 설정하세요."
+        ttk.Label(ftab, text=msg, foreground="#666666", wraplength=520, justify="left"
+                  ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(2, 8))
 
-        ttk.Label(ftab, text="[제목] 출장소 업무 프로그램").grid(row=0, column=0, columnspan=4, sticky="w")
-        ttk.Label(ftab, text="글꼴").grid(row=1, column=0, sticky="w", pady=4)
+        ttk.Label(ftab, text="[제목] 출장소 / 통합 업무 프로그램").grid(row=2, column=0, columnspan=4, sticky="w")
+        ttk.Label(ftab, text="글꼴").grid(row=3, column=0, sticky="w", pady=4)
         self.cb_tfont = ttk.Combobox(ftab, values=self.families, width=28, textvariable=self.v_tfont)
-        self.cb_tfont.grid(row=1, column=1, columnspan=3, padx=10, pady=4, sticky="w")
-        ttk.Label(ftab, text="크기 (pt)").grid(row=2, column=0, sticky="w", pady=4)
+        self.cb_tfont.grid(row=3, column=1, columnspan=3, padx=10, pady=4, sticky="w")
+        ttk.Label(ftab, text="크기 (pt)").grid(row=4, column=0, sticky="w", pady=4)
         ttk.Spinbox(ftab, from_=TITLE_SIZE_RANGE[0], to=TITLE_SIZE_RANGE[1], width=6,
-                    textvariable=self.v_tsize).grid(row=2, column=1, padx=10, pady=4, sticky="w")
+                    textvariable=self.v_tsize).grid(row=4, column=1, padx=10, pady=4, sticky="w")
         ttk.Checkbutton(ftab, text="굵게", variable=self.v_tbold, command=self.update_preview
-                        ).grid(row=2, column=2, sticky="w")
+                        ).grid(row=4, column=2, sticky="w")
         ttk.Label(ftab, text=f"{TITLE_SIZE_RANGE[0]}~{TITLE_SIZE_RANGE[1]}", foreground="#666666"
-                  ).grid(row=2, column=3, sticky="w")
+                  ).grid(row=4, column=3, sticky="w")
 
-        ttk.Separator(ftab, orient="horizontal").grid(row=3, column=0, columnspan=4, sticky="ew", pady=8)
-        ttk.Label(ftab, text="[본문] 버튼 · 상태 · 설정 창").grid(row=4, column=0, columnspan=4, sticky="w")
-        ttk.Label(ftab, text="글꼴").grid(row=5, column=0, sticky="w", pady=4)
+        ttk.Separator(ftab, orient="horizontal").grid(row=5, column=0, columnspan=4, sticky="ew", pady=8)
+        ttk.Label(ftab, text="[본문] 버튼 · 상태 · 설정 창").grid(row=6, column=0, columnspan=4, sticky="w")
+        ttk.Label(ftab, text="글꼴").grid(row=7, column=0, sticky="w", pady=4)
         self.cb_font = ttk.Combobox(ftab, values=self.families, width=28, textvariable=self.v_font)
-        self.cb_font.grid(row=5, column=1, columnspan=3, padx=10, pady=4, sticky="w")
-        ttk.Label(ftab, text="크기 (pt)").grid(row=6, column=0, sticky="w", pady=4)
+        self.cb_font.grid(row=7, column=1, columnspan=3, padx=10, pady=4, sticky="w")
+        ttk.Label(ftab, text="크기 (pt)").grid(row=8, column=0, sticky="w", pady=4)
         ttk.Spinbox(ftab, from_=FONT_SIZE_RANGE[0], to=FONT_SIZE_RANGE[1], width=6,
-                    textvariable=self.v_fsize).grid(row=6, column=1, padx=10, pady=4, sticky="w")
+                    textvariable=self.v_fsize).grid(row=8, column=1, padx=10, pady=4, sticky="w")
         ttk.Label(ftab, text=f"{FONT_SIZE_RANGE[0]}~{FONT_SIZE_RANGE[1]}", foreground="#666666"
-                  ).grid(row=6, column=3, sticky="w")
+                  ).grid(row=8, column=3, sticky="w")
 
         ttk.Button(ftab, text="글꼴 파일 불러오기...", command=self.load_font_file
-                   ).grid(row=7, column=1, columnspan=3, padx=10, pady=(10, 2), sticky="w")
-        ttk.Label(ftab, text="설치하지 않은 .ttf/.otf 파일도 불러올 수 있습니다. (Windows, 이 프로그램에서만 적용)",
-                  foreground="#666666").grid(row=8, column=0, columnspan=4, sticky="w")
+                   ).grid(row=9, column=1, columnspan=3, padx=10, pady=(10, 2), sticky="w")
+        ttk.Label(ftab, text="설치하지 않은 .ttf/.otf 파일도 불러올 수 있습니다. 다른 PC에서도 쓰려면 파일을 fonts 폴더에 복사하세요.",
+                  foreground="#666666").grid(row=10, column=0, columnspan=4, sticky="w")
 
         self.pv_title_font = tkfont.Font(family=app.resolve_family(s["title_font"]), size=s["title_size"],
                                          weight="bold" if s["title_bold"] else "normal")
         self.pv_body_font = tkfont.Font(family=app.resolve_family(s["font"]), size=s["font_size"])
-        self.pv_title = tk.Label(ftab, text="출장소 업무 프로그램", font=self.pv_title_font,
-                                 fg=TITLE_COLOR, bg="white", relief="solid", bd=1, pady=6)
-        self.pv_title.grid(row=9, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        self.pv_title = tk.Frame(ftab, bg="white", relief="solid", bd=1)
+        self.pv_title.grid(row=11, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        for i, line in enumerate(TITLE_LINES):
+            tk.Label(self.pv_title, text=line, font=self.pv_title_font, fg=TITLE_COLOR, bg="white"
+                     ).pack(pady=(TITLE_GAP_Y if i else 6, 6 if i else 0))
         self.pv_body = tk.Label(ftab, text="차량운행일지 작성 / CCTV촬영 일괄처리  가나다 ABC 123",
                                 font=self.pv_body_font, bg="white", relief="solid", bd=1, pady=6)
-        self.pv_body.grid(row=10, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+        self.pv_body.grid(row=12, column=0, columnspan=4, sticky="ew", pady=(4, 0))
         for cb in (self.cb_tfont, self.cb_font):
             cb.bind("<<ComboboxSelected>>", self.update_preview)
             cb.bind("<KeyRelease>", self.update_preview)
         self.v_fsize.trace_add("write", self.update_preview)
         self.v_tsize.trace_add("write", self.update_preview)
+        self.on_prefer()
         self.update_preview()
 
         btns = ttk.Frame(self, padding=(12, 0, 12, 12))
@@ -252,10 +346,25 @@ class SettingsDialog(tk.Toplevel):
         self.grab_set()
 
     def list_families(self):
-        return sorted({f for f in tkfont.families(self.app) if not f.startswith("@")}, key=str.lower)
+        fams = {f for f in tkfont.families(self.app) if not f.startswith("@")}
+        fams |= set(self.app.extra_families.values())
+        return sorted(fams, key=str.lower)
+
+    def use_bundled(self):
+        return bool(self.v_prefer.get() and self.app.bundled_family)
+
+    def on_prefer(self):
+        state = "disabled" if self.use_bundled() else "normal"
+        self.cb_tfont.config(state=state)
+        self.cb_font.config(state=state)
+        self.update_preview()
 
     def update_preview(self, *_):
+        if not hasattr(self, "pv_body_font"):
+            return
         tf, bf = self.match_family(self.v_tfont.get()), self.match_family(self.v_font.get())
+        if self.use_bundled():
+            tf = bf = self.app.bundled_family
         try:
             ts, bs = int(self.v_tsize.get()), int(self.v_fsize.get())
         except ValueError:
@@ -279,22 +388,30 @@ class SettingsDialog(tk.Toplevel):
             filetypes=[("글꼴 파일", "*.ttf *.otf *.ttc"), ("모든 파일", "*.*")])
         if not path:
             return
-        before = set(self.families)
-        if not register_font_file(path):
+        installed_before = {f.lower() for f in tkfont.families(self.app)}
+        names = self.app.register_user_font(path)
+        if names is None:
             messagebox.showerror("글꼴 불러오기 실패",
                                  f"글꼴 파일을 등록하지 못했습니다.\n(Windows에서만 지원)\n\n{path}", parent=self)
             return
         self.new_font_files.append(path)
         self.families = self.list_families()
         self.cb_font.config(values=self.families)
-        added = sorted(set(self.families) - before, key=str.lower)
-        if added:
-            self.v_font.set(added[0])          # 본문 글꼴 칸에 넣는다 (제목은 직접 선택)
-            self.v_tfont.set(added[0])
-            self.update_preview()
-        else:
-            messagebox.showinfo("안내", "글꼴을 등록했습니다. 목록에서 글꼴 이름을 직접 선택하세요.\n"
-                                        "(이미 설치된 글꼴이면 목록에 이미 있습니다.)", parent=self)
+        self.cb_tfont.config(values=self.families)
+        if not names:
+            messagebox.showinfo("안내", "글꼴 파일은 등록했지만 파일 안에서 글꼴 이름을 읽지 못했습니다.\n"
+                                        "목록에서 직접 선택하세요.", parent=self)
+            return
+        name = names[0]
+        self.v_font.set(name)                    # 본문·제목 칸에 모두 넣는다 (각각 다시 고를 수 있음)
+        self.v_tfont.set(name)
+        self.update_preview()
+        msg = f"'{os.path.basename(path)}' 글꼴을 불러왔습니다.\n글꼴 이름: {name}"
+        if name.lower() in installed_before:
+            msg += "\n\n같은 이름의 글꼴이 이미 Windows에 설치되어 있어, 설치된 글꼴이 쓰일 수 있습니다."
+        if self.use_bundled():
+            msg += "\n\n'실행 폴더의 글꼴을 우선 사용'이 켜져 있어 지금은 적용되지 않습니다. 체크를 끄세요."
+        messagebox.showinfo("글꼴 불러오기", msg, parent=self)
 
     def reset(self):
         self.v_font.set(DEFAULT_SETTINGS["font"])
@@ -325,6 +442,9 @@ class SettingsDialog(tk.Toplevel):
                                  f"(이 화면 높이 기준 최대 {max_logo}px)", parent=self)
             return
         fam, tfam = self.match_family(self.v_font.get()), self.match_family(self.v_tfont.get())
+        if self.use_bundled():                   # 실행 폴더 글꼴 사용 중이면 직접 입력값은 검사하지 않는다
+            fam = fam or self.app.settings["font"]
+            tfam = tfam or self.app.settings["title_font"]
         try:
             fsize, tsize = int(self.v_fsize.get()), int(self.v_tsize.get())
         except ValueError:
@@ -337,11 +457,12 @@ class SettingsDialog(tk.Toplevel):
                                  "(설치하지 않은 글꼴은 '글꼴 파일 불러오기'를 사용하세요.)", parent=self)
             return
         files = list(self.app.settings.get("font_files", []))
-        files += [p for p in self.new_font_files if p not in files]
+        files += [to_saved_path(p) for p in self.new_font_files if to_saved_path(p) not in files]
         self.app.settings.update({"win_w": w, "win_h": h, "logo": logo,
                                   "font": fam, "font_size": fsize,
                                   "title_font": tfam, "title_size": tsize,
-                                  "title_bold": bool(self.v_tbold.get()), "font_files": files})
+                                  "title_bold": bool(self.v_tbold.get()),
+                                  "prefer_bundled": bool(self.v_prefer.get()), "font_files": files})
         err = save_settings(self.app.settings)
         self.app.apply_fonts()
         self.app.set_logo_size(logo)
@@ -356,19 +477,29 @@ class SettingsDialog(tk.Toplevel):
 class Launcher(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("출장소 업무 프로그램")
+        self.title("출장소 통합 업무 프로그램")
         self.settings = load_settings()
-        for p in self.settings["font_files"]:        # 저장된 글꼴 파일 등록
-            register_font_file(p)
-        self.f_base = tkfont.Font(name="LauncherBase", family=self.resolve_family(self.settings["font"]),
+        self.extra_families = {}                     # 파일에서 읽은 글꼴 이름 {소문자: 이름}
+        for p in self.settings["font_files"]:        # 직접 불러온 글꼴 파일 등록(없으면 건너뜀)
+            self.register_user_font(from_saved_path(p))
+        self.setup_bundled_fonts()
+        body_fam, title_fam = self.effective_families()
+        self.f_base = tkfont.Font(name="LauncherBase", family=body_fam,
                                   size=self.settings["font_size"])
-        self.f_title = tkfont.Font(name="LauncherTitle", family=self.resolve_family(self.settings["title_font"]),
+        self.f_title = tkfont.Font(name="LauncherTitle", family=title_fam,
                                    size=self.settings["title_size"],
                                    weight="bold" if self.settings["title_bold"] else "normal")
         self.option_add("*Font", "LauncherBase")
         style = ttk.Style(self)
         style.configure(".", font="LauncherBase")    # 테마는 바꾸지 않음(기본 Windows)
         style.configure("Run.TButton", font="LauncherBase", padding=(10, 8))
+        self.f_tab = tkfont.Font(name="LauncherTab", family=body_fam, weight="bold",
+                                 size=self.settings["font_size"] + 2)
+        style.configure("TNotebook", tabmargins=(4, 6, 4, 0))
+        style.configure("TNotebook.Tab", font="LauncherTab", padding=(32, 12))   # 탭을 크고 굵게
+        style.map("TNotebook.Tab",
+                  foreground=[("selected", TITLE_COLOR), ("!selected", "#555555")],
+                  padding=[("selected", (36, 14))])                               # 선택된 탭은 더 크게
         self.apply_fonts()
         self.minsize(*MIN_SIZE)
         self.apply_window_size(self.settings["win_w"], self.settings["win_h"])
@@ -380,9 +511,15 @@ class Launcher(tk.Tk):
             self.iconphoto(True, self.icon_img)
         except tk.TclError:
             pass
-        self.title_lbl = tk.Label(self, text=" 출장소 업무 프로그램", font="LauncherTitle",
-                                  fg=TITLE_COLOR, compound="left")
-        self.title_lbl.pack(pady=(20, 12))
+        self.title_box = tk.Frame(self)
+        self.title_box.pack(pady=(20, 12))
+        self.title_lbl = tk.Label(self.title_box)          # 로고 이미지
+        self.title_lbl.pack(side="left", padx=(0, TITLE_GAP_X))
+        title_txt = tk.Frame(self.title_box)
+        title_txt.pack(side="left")
+        for i, line in enumerate(TITLE_LINES):
+            tk.Label(title_txt, text=line, font="LauncherTitle", fg=TITLE_COLOR
+                     ).pack(pady=(TITLE_GAP_Y if i else 0, 0))
         self.set_logo_size(self.settings["logo"])
 
         footer = ttk.Frame(self, padding=(24, 0, 24, 12))
@@ -410,14 +547,50 @@ class Launcher(tk.Tk):
     def resolve_family(self, want):
         """저장된 글꼴이 이 PC에 있으면 그것을, 없으면 기본 글꼴을 쓴다."""
         names = {f.lower(): f for f in tkfont.families(self)}
+        names.update(self.extra_families)            # 파일로 불러온 글꼴 이름도 인정
         return names.get(want.lower()) or names.get(DEFAULT_FONT_FAMILY.lower()) \
             or tkfont.nametofont("TkDefaultFont").actual("family")
 
+    def register_user_font(self, path):
+        """글꼴 파일을 이 프로그램에서만 쓰도록 등록한다. 실패하면 None, 성공하면 글꼴 이름 목록.
+        목록에 새 이름이 안 보여도 파일 안의 이름을 읽어 그대로 쓴다."""
+        before = set(tkfont.families(self))
+        if not register_font_file(path):
+            return None
+        after = tkfont.families(self)
+        added = sorted(set(after) - before)
+        installed = {f.lower(): f for f in after}
+        names = []
+        for n in added + read_font_names(path):
+            n = installed.get(n.lower(), n)
+            if n not in names:
+                names.append(n)
+        for n in names:
+            self.extra_families[n.lower()] = n
+        return names
+
+    def setup_bundled_fonts(self):
+        """실행 폴더의 글꼴 파일을 등록하고, 쓸 수 있는 글꼴 이름을 확인한다."""
+        self.bundled = []                            # [(파일 경로, 글꼴 이름)]
+        for p in scan_font_files():
+            names = self.register_user_font(p)
+            if names:
+                self.bundled.append((p, names[0]))
+        self.bundled_family = self.bundled[0][1] if self.bundled else None
+
+    def effective_families(self):
+        """실행 폴더 글꼴이 있으면 그것을 우선, 없으면 직접 설정한 글꼴을 쓴다."""
+        s = self.settings
+        if s["prefer_bundled"] and self.bundled_family:
+            return self.bundled_family, self.bundled_family
+        return self.resolve_family(s["font"]), self.resolve_family(s["title_font"])
+
     def apply_fonts(self):
         s = self.settings
-        fam = self.resolve_family(s["font"])
+        fam, title_fam = self.effective_families()
         self.f_base.configure(family=fam, size=s["font_size"])
-        self.f_title.configure(family=self.resolve_family(s["title_font"]), size=s["title_size"],
+        self.f_tab.configure(family=fam, size=s["font_size"] + 2)
+        self.f_title.configure(family=title_fam, size=s["title_size"],
                                weight="bold" if s["title_bold"] else "normal")
         for nm in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "TkCaptionFont"):
             try:
@@ -443,7 +616,7 @@ class Launcher(tk.Tk):
     def apply_window_size(self, w, h):
         logo = getattr(self, "_logo_size", self.settings["logo"])
         extra = (max(self.settings["font_size"] - 10, 0) * (8 + 6 * len(PROGRAMS))
-                 + max(self.settings["title_size"] - 18, 0) * 2)
+                 + max(self.settings["title_size"] - 18, 0) * 4 + TITLE_GAP_Y)
         h = max(h, min_height_for_logo(logo) + extra)
         w = max(w, min_width_for_logo(logo))
         w = min(w, self.winfo_screenwidth())
