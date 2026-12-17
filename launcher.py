@@ -54,7 +54,8 @@ WIN_H_RANGE = (MIN_SIZE[1], 1000)
 DEFAULT_SETTINGS = {"win_w": WINDOW_SIZE[0], "win_h": WINDOW_SIZE[1], "logo": 300,
                     "font": "08서울남산체 M", "font_size": 11,
                     "title_font": "08서울남산체 B", "title_size": 25, "title_bold": False,
-                    "title_color": "#ff8000", "title_color2": "#1a5fb4", "body_color": "#000000",   # 글자 색 (#RRGGBB)
+                    "title_color": "#ff8000", "title_color2": "#1a5fb4", "body_color": "#000000", "caption_color": "#1f3a5f",   # 제목 표시줄 색
+                      # 글자 색 (#RRGGBB)
                     "font_folder": ""}          # 사용자가 지정한 글꼴 폴더 (비우면 FONT_FOLDERS만 사용)
 
 # 프로그램 추가 시 이 목록에만 한 줄 추가하면 버튼이 생긴다.
@@ -156,7 +157,7 @@ def load_settings():
             s[k] = raw[k].strip()
     if isinstance(raw.get("font_folder"), str):
         s["font_folder"] = raw["font_folder"].strip()
-    for k in ("title_color", "title_color2", "body_color"):
+    for k in ("title_color", "title_color2", "body_color", "caption_color"):
         if isinstance(raw.get(k), str) and re.fullmatch(r"#[0-9a-fA-F]{6}", raw[k].strip()):
             s[k] = raw[k].strip().lower()
     if isinstance(raw.get("title_bold"), bool):
@@ -244,6 +245,32 @@ def swatch_fg(color):
     return "#000000" if (r * 299 + g * 587 + b * 114) / 1000 > 140 else "#ffffff"
 
 
+def set_titlebar_color(win, color):
+    """창 제목 표시줄 색을 바꾼다. Windows 11 은 지정한 색, Windows 10 은 색 대신 어두운/밝은 제목줄로 구분한다."""
+    if not IS_WIN:
+        return False
+    try:
+        import ctypes
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+        r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+        dark = swatch_fg(color) == "#ffffff"
+
+        def attr(code, val):
+            v = ctypes.c_int(val)
+            return ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, code, ctypes.byref(v), ctypes.sizeof(v))
+
+        ok = attr(35, r | (g << 8) | (b << 16)) == 0            # 제목줄 색 (Win11)
+        if ok:
+            attr(36, 0xFFFFFF if dark else 0x000000)             # 제목줄 글자색
+            attr(34, r | (g << 8) | (b << 16))                   # 테두리 색
+        elif attr(20, int(dark)) != 0:                           # Win10: 어두운 제목줄 모드
+            attr(19, int(dark))
+        return ok
+    except Exception:
+        return False
+
+
 def has_hangul(text):
     return any("\uac00" <= ch <= "\ud7a3" for ch in text)
 
@@ -319,6 +346,7 @@ class SettingsDialog(tk.Toplevel):
         self.v_tcolor = tk.StringVar(value=s["title_color"])
         self.v_tcolor2 = tk.StringVar(value=s["title_color2"])
         self.v_bcolor = tk.StringVar(value=s["body_color"])
+        self.v_ccolor = tk.StringVar(value=s["caption_color"])
         self.v_tstat = tk.StringVar()
         self.v_bstat = tk.StringVar()
 
@@ -377,6 +405,9 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(cf, text="본문 (버튼·상태)").grid(row=2, column=1, padx=(10, 6), sticky="w")
         self.btn_bcolor = tk.Button(cf, width=9, command=lambda: self.pick_color("body"))
         self.btn_bcolor.grid(row=2, column=2, pady=2)
+        ttk.Label(cf, text="창 제목 표시줄").grid(row=3, column=1, padx=(10, 6), sticky="w")
+        self.btn_ccolor = tk.Button(cf, width=9, command=lambda: self.pick_color("caption"))
+        self.btn_ccolor.grid(row=3, column=2, pady=2)
         self.pv_title = tk.Frame(ftab, bg="white", relief="solid", bd=1)
         self.pv_title.grid(row=13, column=0, columnspan=4, sticky="ew", pady=(10, 0))
         self.pv_title_labels = []
@@ -470,7 +501,7 @@ class SettingsDialog(tk.Toplevel):
 
     def pick_color(self, kind):
         var, name = {"title": (self.v_tcolor, "제목 1줄"), "title2": (self.v_tcolor2, "제목 2줄"),
-                     "body": (self.v_bcolor, "본문")}[kind]
+                     "body": (self.v_bcolor, "본문"), "caption": (self.v_ccolor, "창 제목 표시줄")}[kind]
         res = colorchooser.askcolor(color=var.get(), parent=self, title=f"{name} 글자 색")
         if res and res[1]:
             var.set(res[1].lower())
@@ -478,7 +509,7 @@ class SettingsDialog(tk.Toplevel):
 
     def update_preview(self, *_):
         for btn, var in ((self.btn_tcolor, self.v_tcolor), (self.btn_tcolor2, self.v_tcolor2),
-                         (self.btn_bcolor, self.v_bcolor)):
+                         (self.btn_bcolor, self.v_bcolor), (self.btn_ccolor, self.v_ccolor)):
             btn.config(text=var.get(), bg=var.get(), activebackground=var.get(), fg=swatch_fg(var.get()))
         for lb, var in zip(self.pv_title_labels, (self.v_tcolor, self.v_tcolor2)):
             lb.config(fg=var.get())
@@ -536,6 +567,7 @@ class SettingsDialog(tk.Toplevel):
         self.v_tcolor.set(DEFAULT_SETTINGS["title_color"])
         self.v_tcolor2.set(DEFAULT_SETTINGS["title_color2"])
         self.v_bcolor.set(DEFAULT_SETTINGS["body_color"])
+        self.v_ccolor.set(DEFAULT_SETTINGS["caption_color"])
         self.update_preview()
 
     def save(self):
@@ -572,12 +604,13 @@ class SettingsDialog(tk.Toplevel):
                                   "title_font": tfam, "title_size": tsize,
                                   "title_bold": bool(self.v_tbold.get()),
                                   "title_color": self.v_tcolor.get(), "title_color2": self.v_tcolor2.get(),
-                                  "body_color": self.v_bcolor.get(),
+                                  "body_color": self.v_bcolor.get(), "caption_color": self.v_ccolor.get(),
                                   "font_folder": self.pending_folder})
         err = save_settings(self.app.settings)
         self.app.reindex_fonts()
         self.app.apply_fonts()
         self.app.apply_colors()
+        self.app.apply_titlebar()
         self.app.set_logo_size(logo)
         self.app.apply_window_size(w, h)
         if err:
@@ -658,6 +691,7 @@ class Launcher(tk.Tk):
             self.status[p["key"]] = lb
 
         self.apply_colors()
+        self.apply_titlebar()
         self.after(1000, self.poll)
 
     # ── 글꼴 ──
@@ -744,6 +778,9 @@ class Launcher(tk.Tk):
             return dest
         except Exception as e:
             return e
+
+    def apply_titlebar(self):
+        set_titlebar_color(self, self.settings["caption_color"])
 
     def apply_colors(self):
         s = self.settings
