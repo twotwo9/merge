@@ -383,13 +383,14 @@ class SettingsDialog(AppToplevel):
         ]
         for i, (text, widget, hint) in enumerate(rows):
             ttk.Label(tab, text=text).grid(row=i, column=0, sticky="w", pady=6)
-            widget.grid(row=i, column=1, padx=10, pady=6)
+            widget.grid(row=i, column=1, padx=(6, 8), pady=6, sticky="w")
             ttk.Label(tab, text=hint, foreground="#666666").grid(row=i, column=2, sticky="w")
 
         # ── 화면 설정 탭의 로고 항목 ──
         self.pending_logo = s.get("logo_data", "")
         self.v_logo_stat = tk.StringVar()
         self.v_pvsize = tk.StringVar(value=str(s.get("logo_preview", 220)))
+        tab.columnconfigure(2, weight=1)          # 남는 폭은 오른쪽 열이 가져가 라벨-입력칸 간격이 벌어지지 않게
         lf = ttk.LabelFrame(tab, text="로고", padding=10)
         lf.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(12, 0))
         ttk.Label(lf, text="로고 크기 (px)").grid(row=0, column=0, sticky="w", pady=4)
@@ -529,6 +530,20 @@ class SettingsDialog(AppToplevel):
         y = app.winfo_rooty() + (app.winfo_height() - self.winfo_height()) // 2
         self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         self.grab_set()
+        # 열었을 때나 탭을 바꿀 때는 입력칸에 커서가 없게 하고, 입력칸을 직접 클릭했을 때만 편집 상태가 된다.
+        nb.bind("<<NotebookTabChanged>>", lambda e: self.focus_set())
+        self.bind("<Button-1>", self._click_focus, add="+")
+        self.after_idle(self.focus_set)
+
+    INPUT_CLASSES = ("TEntry", "TSpinbox", "TCombobox", "Entry", "Spinbox", "Text")
+
+    def _click_focus(self, event):
+        """입력칸이 아닌 곳(빈 바탕, 라벨, 버튼 등)을 클릭하면 커서를 없앤다."""
+        try:
+            if event.widget.winfo_class() not in self.INPUT_CLASSES:
+                self.focus_set()
+        except tk.TclError:
+            pass
 
     # ── 글꼴 탭 동작 ──
     def refresh_font_list(self):
