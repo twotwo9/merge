@@ -5,6 +5,10 @@
  "font": "08서울남산체 M",
  "font_size": 11,
  "title_font": "08서울남산체 B",
- "title_size": 22,
- "title_bold": true
+ "title_size": 25,
+ "title_bold": false,
+ "title_color": "#ff8000",
+ "title_color2": "#1a5fb4",
+ "body_color": "#000000",
+ "font_folder": ""
 }

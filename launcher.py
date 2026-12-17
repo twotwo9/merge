@@ -13,7 +13,7 @@ import subprocess
 import tkinter as tk
 import tkinter.font as tkfont
 from fractions import Fraction
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox, filedialog, colorchooser
 
 try:
     from PIL import Image, ImageTk      # 있으면 로고를 부드럽게 확대/축소(없어도 동작)
@@ -31,6 +31,7 @@ TITLE_LINES = ("치수과 출장소", "통합 업무 프로그램")
 TITLE_GAP_X = 24                   # 로고와 제목 글자 사이 간격(px)
 TITLE_GAP_Y = 12                   # 제목 윗줄과 아랫줄 사이 간격(px)
 TITLE_COLOR = "#1a5fb4"
+TAB_SELECTED_COLOR = "#1a5fb4"     # 선택된 탭 글자색 (제목 색과 별개)
 FAIL_CHECK_MS = 1500         # 실행 직후 이 시간 안에 비정상 종료하면 오류 안내
 
 # 글꼴 폴더 (위에서부터 차례로 찾는다). 드라이브 글자나 절대 경로는 쓰지 않고 "상대 경로"만 적는다.
@@ -52,7 +53,9 @@ WIN_W_RANGE = (MIN_SIZE[0], 1400)
 WIN_H_RANGE = (MIN_SIZE[1], 1000)
 DEFAULT_SETTINGS = {"win_w": WINDOW_SIZE[0], "win_h": WINDOW_SIZE[1], "logo": 300,
                     "font": "08서울남산체 M", "font_size": 11,
-                    "title_font": "08서울남산체 B", "title_size": 22, "title_bold": True}
+                    "title_font": "08서울남산체 B", "title_size": 25, "title_bold": False,
+                    "title_color": "#ff8000", "title_color2": "#1a5fb4", "body_color": "#000000",   # 글자 색 (#RRGGBB)
+                    "font_folder": ""}          # 사용자가 지정한 글꼴 폴더 (비우면 FONT_FOLDERS만 사용)
 
 # 프로그램 추가 시 이 목록에만 한 줄 추가하면 버튼이 생긴다.
 #  folder : 폴더 경로. 드라이브 글자 없이 \git_data\xxx 로 쓰면 모든 드라이브에서 찾는다.
@@ -151,6 +154,11 @@ def load_settings():
     for k in ("font", "title_font"):
         if isinstance(raw.get(k), str) and raw[k].strip():
             s[k] = raw[k].strip()
+    if isinstance(raw.get("font_folder"), str):
+        s["font_folder"] = raw["font_folder"].strip()
+    for k in ("title_color", "title_color2", "body_color"):
+        if isinstance(raw.get(k), str) and re.fullmatch(r"#[0-9a-fA-F]{6}", raw[k].strip()):
+            s[k] = raw[k].strip().lower()
     if isinstance(raw.get("title_bold"), bool):
         s["title_bold"] = raw["title_bold"]
     s["win_w"] = max(WIN_W_RANGE[0], min(WIN_W_RANGE[1], s["win_w"]))
@@ -199,7 +207,7 @@ def read_font_names(path):
         for i in range(count):
             r = 6 + 12 * i
             pid, eid, lid, nid, ln, so = struct.unpack(">6H", data[r:r + 12])
-            if nid not in (1, 16):
+            if nid not in (1, 4, 16):
                 continue
             raw = data[strofs + so:strofs + so + ln]
             if pid in (0, 3):
@@ -218,6 +226,22 @@ def read_font_names(path):
         return out
     except Exception:
         return []
+
+
+def folder_setting_value(path):
+    """고른 폴더를 설정에 저장할 값으로 바꾼다. 같은 드라이브면 launcher 위치 기준 상대 경로(PC가 바뀌어도 안전),
+    다른 드라이브면 드라이브 포함 경로."""
+    path = os.path.normpath(path)
+    try:
+        return os.path.relpath(path, BASE_DIR)
+    except ValueError:
+        return path
+
+
+def swatch_fg(color):
+    """배경색 위에서 잘 보이는 글자색(검정/흰색)."""
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return "#000000" if (r * 299 + g * 587 + b * 114) / 1000 > 140 else "#ffffff"
 
 
 def has_hangul(text):
@@ -292,6 +316,9 @@ class SettingsDialog(tk.Toplevel):
         self.v_tfont = tk.StringVar(value=s["title_font"])
         self.v_tsize = tk.StringVar(value=str(s["title_size"]))
         self.v_tbold = tk.BooleanVar(value=s["title_bold"])
+        self.v_tcolor = tk.StringVar(value=s["title_color"])
+        self.v_tcolor2 = tk.StringVar(value=s["title_color2"])
+        self.v_bcolor = tk.StringVar(value=s["body_color"])
         self.v_tstat = tk.StringVar()
         self.v_bstat = tk.StringVar()
 
@@ -328,20 +355,39 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(ftab, text=f"{FONT_SIZE_RANGE[0]}~{FONT_SIZE_RANGE[1]}", foreground="#666666"
                   ).grid(row=10, column=3, sticky="w")
 
-        ttk.Button(ftab, text="글꼴 파일 추가 (글꼴 폴더로 복사)...", command=self.add_font_file
-                   ).grid(row=11, column=1, columnspan=3, padx=10, pady=(10, 2), sticky="w")
+        self.pending_folder = s.get("font_folder", "")
+        fb = ttk.Frame(ftab)
+        fb.grid(row=11, column=0, columnspan=4, pady=(10, 2), sticky="w")
+        ttk.Button(fb, text="글꼴 폴더 지정...", command=self.choose_folder).pack(side="left")
+        ttk.Button(fb, text="지정 해제", command=self.clear_folder).pack(side="left", padx=6)
+        ttk.Button(fb, text="글꼴 파일 추가 (복사)...", command=self.add_font_file).pack(side="left")
 
         self.pv_title_font = tkfont.Font(family=app.f_title.actual("family"), size=s["title_size"],
                                          weight="bold" if s["title_bold"] else "normal")
         self.pv_body_font = tkfont.Font(family=app.f_base.actual("family"), size=s["font_size"])
+        cf = ttk.Frame(ftab)
+        cf.grid(row=12, column=0, columnspan=4, pady=(8, 0), sticky="w")
+        ttk.Label(cf, text="글자 색").grid(row=0, column=0, sticky="w")
+        ttk.Label(cf, text=f"제목 1줄 ({TITLE_LINES[0]})").grid(row=0, column=1, padx=(10, 6), sticky="w")
+        self.btn_tcolor = tk.Button(cf, width=9, command=lambda: self.pick_color("title"))
+        self.btn_tcolor.grid(row=0, column=2, pady=2)
+        ttk.Label(cf, text=f"제목 2줄 ({TITLE_LINES[1]})").grid(row=1, column=1, padx=(10, 6), sticky="w")
+        self.btn_tcolor2 = tk.Button(cf, width=9, command=lambda: self.pick_color("title2"))
+        self.btn_tcolor2.grid(row=1, column=2, pady=2)
+        ttk.Label(cf, text="본문 (버튼·상태)").grid(row=2, column=1, padx=(10, 6), sticky="w")
+        self.btn_bcolor = tk.Button(cf, width=9, command=lambda: self.pick_color("body"))
+        self.btn_bcolor.grid(row=2, column=2, pady=2)
         self.pv_title = tk.Frame(ftab, bg="white", relief="solid", bd=1)
-        self.pv_title.grid(row=12, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        self.pv_title.grid(row=13, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        self.pv_title_labels = []
         for i, line in enumerate(TITLE_LINES):
-            tk.Label(self.pv_title, text=line, font=self.pv_title_font, fg=TITLE_COLOR, bg="white"
-                     ).pack(pady=(TITLE_GAP_Y if i else 6, 6 if i else 0))
+            lb = tk.Label(self.pv_title, text=line, font=self.pv_title_font,
+                          fg=s["title_color2" if i else "title_color"], bg="white")
+            lb.pack(pady=(TITLE_GAP_Y if i else 6, 6 if i else 0))
+            self.pv_title_labels.append(lb)
         self.pv_body = tk.Label(ftab, text="차량운행일지 작성 / CCTV촬영 일괄처리  가나다 ABC 123",
-                                font=self.pv_body_font, bg="white", relief="solid", bd=1, pady=6)
-        self.pv_body.grid(row=13, column=0, columnspan=4, sticky="ew", pady=(4, 0))
+                                font=self.pv_body_font, bg="white", fg=s["body_color"], relief="solid", bd=1, pady=6)
+        self.pv_body.grid(row=14, column=0, columnspan=4, sticky="ew", pady=(4, 0))
 
         for cb in (self.cb_tfont, self.cb_font):
             cb.bind("<<ComboboxSelected>>", self.update_preview)
@@ -354,10 +400,11 @@ class SettingsDialog(tk.Toplevel):
         btns = ttk.Frame(self, padding=(12, 0, 12, 12))
         btns.pack(fill="x")
         ttk.Button(btns, text="기본값", command=self.reset).pack(side="left")
-        ttk.Button(btns, text="취소", command=self.destroy).pack(side="right")
+        ttk.Button(btns, text="취소", command=self.cancel).pack(side="right")
         ttk.Button(btns, text="저장", command=self.save).pack(side="right", padx=6)
 
-        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Escape>", lambda e: self.cancel())
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.update_idletasks()
         x = app.winfo_rootx() + (app.winfo_width() - self.winfo_width()) // 2
         y = app.winfo_rooty() + (app.winfo_height() - self.winfo_height()) // 2
@@ -369,11 +416,73 @@ class SettingsDialog(tk.Toplevel):
         names = self.app.all_font_names()
         self.cb_tfont.config(values=names)
         self.cb_font.config(values=names)
-        dirs = self.app.font_dirs
-        self.v_dirs.set("글꼴 폴더: " + ("; ".join(dirs) if dirs else
-                        f"(없음) launcher 가 있는 폴더 아래에 font 폴더를 만들면 인식합니다 → {BASE_DIR}"))
+        labels = self.app.font_dir_labels
+        rule = "설정한 글꼴 폴더: " + ", ".join(([self.pending_folder] if self.pending_folder else []) + FONT_FOLDERS)
+        rule += "  (launcher 위치에서 위쪽 폴더로 올라가며 찾음)"
+        if labels:
+            state = f"찾은 글꼴 폴더: {', '.join(labels)}  (글꼴 {len(self.app.folder_names)}개)"
+        else:
+            state = "찾은 글꼴 폴더: 없음 → '글꼴 폴더 지정'으로 글꼴이 있는 폴더를 고르세요 (그 전까지는 설치된 글꼴/기본 글꼴 사용)"
+        self.v_dirs.set(f"{rule}\n{state}")
+
+    def choose_folder(self):
+        start = self.app.font_dirs[0] if self.app.font_dirs else BASE_DIR
+        path = filedialog.askdirectory(parent=self, title="글꼴이 들어 있는 폴더 선택", initialdir=start)
+        if not path:
+            return
+        self.pending_folder = folder_setting_value(path)
+        self.app.reindex_fonts(user_folder=self.pending_folder)   # 저장 전에도 목록에 바로 보이게
+        self.refresh_font_list()
+        self.update_preview()
+        files = []
+        try:
+            files = [f for f in sorted(os.listdir(path), key=str.lower)
+                     if f.lower().endswith(FONT_EXTS) and os.path.isfile(os.path.join(path, f))]
+        except OSError as e:
+            messagebox.showerror("글꼴 폴더 지정", f"폴더를 읽지 못했습니다.\n{e}", parent=self)
+            return
+        if files:
+            names = []
+            for f in files:
+                nm = display_name(read_font_names(os.path.join(path, f)) or [os.path.splitext(f)[0]])
+                if nm not in names:
+                    names.append(nm)
+            dup = f"\n(같은 이름의 글꼴 파일이 있어 {len(files)}개 중 {len(names)}종으로 표시됩니다)" if len(names) < len(files) else ""
+            messagebox.showinfo("글꼴 폴더 지정",
+                                f"글꼴 파일 {len(files)}개를 찾았습니다.{dup}\n"
+                                f"글꼴: {', '.join(names[:8])}\n\n"
+                                f"저장 시 '{self.pending_folder}'로 기억합니다.\n"
+                                "제목·본문 글꼴 칸의 목록에서 쓸 글꼴을 고르세요.", parent=self)
+        else:
+            messagebox.showwarning("글꼴 폴더 지정",
+                                   "이 폴더 바로 아래에서 글꼴 파일(.ttf .otf .ttc)을 찾지 못했습니다.\n"
+                                   "하위 폴더는 검색하지 않으니 글꼴이 바로 들어 있는 폴더를 고르세요.", parent=self)
+
+    def clear_folder(self):
+        self.pending_folder = ""
+        self.app.reindex_fonts(user_folder="")
+        self.refresh_font_list()
+        self.update_preview()
+
+    def cancel(self):
+        self.app.reindex_fonts()                    # 저장 안 한 폴더 지정은 되돌린다
+        self.destroy()
+
+    def pick_color(self, kind):
+        var, name = {"title": (self.v_tcolor, "제목 1줄"), "title2": (self.v_tcolor2, "제목 2줄"),
+                     "body": (self.v_bcolor, "본문")}[kind]
+        res = colorchooser.askcolor(color=var.get(), parent=self, title=f"{name} 글자 색")
+        if res and res[1]:
+            var.set(res[1].lower())
+            self.update_preview()
 
     def update_preview(self, *_):
+        for btn, var in ((self.btn_tcolor, self.v_tcolor), (self.btn_tcolor2, self.v_tcolor2),
+                         (self.btn_bcolor, self.v_bcolor)):
+            btn.config(text=var.get(), bg=var.get(), activebackground=var.get(), fg=swatch_fg(var.get()))
+        for lb, var in zip(self.pv_title_labels, (self.v_tcolor, self.v_tcolor2)):
+            lb.config(fg=var.get())
+        self.pv_body.config(fg=self.v_bcolor.get())
         for var, stat, pv, size_var, rng in (
                 (self.v_tfont, self.v_tstat, self.pv_title_font, self.v_tsize, TITLE_SIZE_RANGE),
                 (self.v_font, self.v_bstat, self.pv_body_font, self.v_fsize, FONT_SIZE_RANGE)):
@@ -404,13 +513,15 @@ class SettingsDialog(tk.Toplevel):
         names = read_font_names(dest)
         self.refresh_font_list()
         if not names:
-            messagebox.showinfo("안내", f"복사했지만 파일에서 글꼴 이름을 읽지 못했습니다.\n{dest}", parent=self)
+            messagebox.showinfo("안내", f"복사했지만 파일에서 글꼴 이름을 읽지 못했습니다.\n"
+                                        f"{os.path.join(self.app.font_dir_label(dest), os.path.basename(dest))}", parent=self)
             return
         name = display_name(names)
         self.v_font.set(name)
         self.v_tfont.set(name)
         self.update_preview()
-        messagebox.showinfo("글꼴 추가", f"글꼴 폴더에 복사했습니다.\n{dest}\n\n글꼴 이름: {name}\n"
+        where = os.path.join(self.app.font_dir_label(dest), os.path.basename(dest))
+        messagebox.showinfo("글꼴 추가", f"글꼴 폴더에 복사했습니다.\n{where}\n\n글꼴 이름: {name}\n"
                                          "(본문·제목 칸에 모두 넣었습니다. 각각 다시 고를 수 있습니다.)", parent=self)
 
     def reset(self):
@@ -422,6 +533,9 @@ class SettingsDialog(tk.Toplevel):
         self.v_tfont.set(DEFAULT_SETTINGS["title_font"])
         self.v_tsize.set(str(DEFAULT_SETTINGS["title_size"]))
         self.v_tbold.set(DEFAULT_SETTINGS["title_bold"])
+        self.v_tcolor.set(DEFAULT_SETTINGS["title_color"])
+        self.v_tcolor2.set(DEFAULT_SETTINGS["title_color2"])
+        self.v_bcolor.set(DEFAULT_SETTINGS["body_color"])
         self.update_preview()
 
     def save(self):
@@ -456,9 +570,14 @@ class SettingsDialog(tk.Toplevel):
         self.app.settings.update({"win_w": w, "win_h": h, "logo": logo,
                                   "font": fam, "font_size": fsize,
                                   "title_font": tfam, "title_size": tsize,
-                                  "title_bold": bool(self.v_tbold.get())})
+                                  "title_bold": bool(self.v_tbold.get()),
+                                  "title_color": self.v_tcolor.get(), "title_color2": self.v_tcolor2.get(),
+                                  "body_color": self.v_bcolor.get(),
+                                  "font_folder": self.pending_folder})
         err = save_settings(self.app.settings)
+        self.app.reindex_fonts()
         self.app.apply_fonts()
+        self.app.apply_colors()
         self.app.set_logo_size(logo)
         self.app.apply_window_size(w, h)
         if err:
@@ -489,7 +608,7 @@ class Launcher(tk.Tk):
         style.configure("TNotebook", tabmargins=(4, 6, 4, 0))
         style.configure("TNotebook.Tab", font="LauncherTab", padding=(32, 12))   # 탭을 크고 굵게
         style.map("TNotebook.Tab",
-                  foreground=[("selected", TITLE_COLOR), ("!selected", "#555555")],
+                  foreground=[("selected", TAB_SELECTED_COLOR), ("!selected", "#555555")],
                   padding=[("selected", (36, 14))])                               # 선택된 탭은 더 크게
         self.apply_fonts()
 
@@ -510,14 +629,18 @@ class Launcher(tk.Tk):
         self.title_lbl.pack(side="left", padx=(0, TITLE_GAP_X))
         title_txt = tk.Frame(self.title_box)
         title_txt.pack(side="left")
+        self.title_labels = []
         for i, line in enumerate(TITLE_LINES):
-            tk.Label(title_txt, text=line, font="LauncherTitle", fg=TITLE_COLOR
-                     ).pack(pady=(TITLE_GAP_Y if i else 0, 0))
+            lb = tk.Label(title_txt, text=line, font="LauncherTitle",
+                          fg=self.settings["title_color2" if i else "title_color"])
+            lb.pack(pady=(TITLE_GAP_Y if i else 0, 0))
+            self.title_labels.append(lb)
         self.set_logo_size(self.settings["logo"])
 
         footer = ttk.Frame(self, padding=(24, 0, 24, 12))
         footer.pack(side="bottom", fill="x")
-        ttk.Button(footer, text="설정", command=self.open_settings).pack(side="right")
+        ttk.Button(footer, text="설정", command=self.open_settings).pack(side="left")
+        ttk.Button(footer, text="프로그램 종료", command=self.destroy).pack(side="right")
 
         frame = ttk.Frame(self, padding=(24, 0))
         frame.pack(fill="both", expand=True)
@@ -534,16 +657,23 @@ class Launcher(tk.Tk):
             lb.grid(row=i, column=1, padx=(8, 0))
             self.status[p["key"]] = lb
 
+        self.apply_colors()
         self.after(1000, self.poll)
 
     # ── 글꼴 ──
-    def reindex_fonts(self):
-        """글꼴 폴더의 파일을 훑어 {글꼴 이름(소문자): (파일, 이름 후보들)} 표를 만든다."""
+    def reindex_fonts(self, user_folder=None):
+        """글꼴 폴더의 파일을 훑어 {글꼴 이름(소문자): (파일, 이름 후보들)} 표를 만든다.
+        사용자가 지정한 폴더(설정의 font_folder)를 먼저, 그다음 FONT_FOLDERS 를 찾는다."""
+        if user_folder is None:
+            user_folder = self.settings.get("font_folder", "")
+        folders = ([user_folder] if user_folder else []) + FONT_FOLDERS
         self.font_dirs = []
-        for folder in FONT_FOLDERS:
+        self.font_dir_labels = []                    # 각 폴더를 찾은 설정 이름 (예: merge\font)
+        for folder in folders:
             for d in resolve_dirs(folder):
                 if d not in self.font_dirs:
                     self.font_dirs.append(d)
+                    self.font_dir_labels.append(folder)
         self.folder_fonts = {}
         self.folder_names = []                       # 목록에 보일 이름
         for d in self.font_dirs:
@@ -555,12 +685,19 @@ class Launcher(tk.Tk):
                 p = os.path.join(d, fn)
                 if not (fn.lower().endswith(FONT_EXTS) and os.path.isfile(p)):
                     continue
-                names = read_font_names(p)
-                if not names:
-                    continue
-                self.folder_names.append(display_name(names))
+                names = read_font_names(p) or [os.path.splitext(fn)[0]]   # 이름표를 못 읽으면 파일명 사용
+                if display_name(names) not in self.folder_names:
+                    self.folder_names.append(display_name(names))
                 for n in names:
                     self.folder_fonts.setdefault(n.lower(), (p, names))
+
+    def font_dir_label(self, path):
+        """파일이 들어 있는 글꼴 폴더를 설정에 적은 이름(상대 경로)으로 보여 준다."""
+        folder = os.path.dirname(os.path.abspath(path))
+        for d, label in zip(self.font_dirs, self.font_dir_labels):
+            if os.path.abspath(d) == folder:
+                return label
+        return "font"
 
     def all_font_names(self):
         fams = {f for f in tkfont.families(self) if not f.startswith("@")}
@@ -607,6 +744,15 @@ class Launcher(tk.Tk):
             return dest
         except Exception as e:
             return e
+
+    def apply_colors(self):
+        s = self.settings
+        for i, lb in enumerate(self.title_labels):
+            lb.config(fg=s["title_color2" if i else "title_color"])
+        style = ttk.Style(self)
+        style.configure(".", foreground=s["body_color"])
+        style.configure("Run.TButton", foreground=s["body_color"])
+        style.map("TNotebook.Tab", foreground=[("selected", TAB_SELECTED_COLOR), ("!selected", "#555555")])
 
     def apply_fonts(self):
         s = self.settings
